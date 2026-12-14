@@ -1,4 +1,5 @@
-﻿using System.Diagnostics;
+﻿using System.Drawing;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Reflection;
@@ -149,16 +150,23 @@ internal sealed class UpdateForm : Form
     {
         Text = "Actualizaciones del Conciliador Bancario";
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(535, 260);
-        MinimumSize = new Size(450, 260);
+        AutoScaleMode = AutoScaleMode.Dpi;
         Font = new Font("Segoe UI", 10);
+        ClientSize = new Size(570, 315);
+        MinimumSize = SizeFromClientSize(new Size(530, 300));
         Padding = new Padding(20);
-        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5 };
+        var layout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5,
+            Margin = Padding.Empty, Padding = Padding.Empty
+        };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 76));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 12));
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        // Reservar siempre espacio para los botones, incluso al cambiar el DPI.
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
         _info.Text = "Versión instalada: " + UpdateService.CurrentVersion;
         _info.Font = new Font("Segoe UI Semibold", 12, FontStyle.Bold);
         _detail.Text = "Pulse 'Comprobar versión' para consultar GitHub Releases.\nNo se descargará nada sin su autorización.";
@@ -166,11 +174,27 @@ internal sealed class UpdateForm : Form
         layout.Controls.Add(_info, 0, 0);
         layout.Controls.Add(_detail, 0, 1);
         layout.Controls.Add(_bar, 0, 2);
-        var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, WrapContents = false };
-        _action.Size = new Size(188, 34);
-        _cancel.Size = new Size(110, 34);
-        buttons.Controls.Add(_action);
-        buttons.Controls.Add(_cancel);
+        // TableLayoutPanel en lugar de FlowLayoutPanel: columnas y altura explícitas.
+        var buttons = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1,
+            Margin = Padding.Empty, Padding = Padding.Empty
+        };
+        buttons.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        buttons.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 120));
+        buttons.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 220));
+        buttons.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        _action.Dock = DockStyle.Fill;
+        _action.Margin = new Padding(4, 4, 0, 4);
+        _action.BackColor = Color.FromArgb(29, 89, 174);
+        _action.ForeColor = Color.White;
+        _action.FlatStyle = FlatStyle.Flat;
+        _action.UseVisualStyleBackColor = false;
+        _action.Enabled = false;
+        _cancel.Dock = DockStyle.Fill;
+        _cancel.Margin = new Padding(4, 4, 4, 4);
+        buttons.Controls.Add(_cancel, 1, 0);
+        buttons.Controls.Add(_action, 2, 0);
         layout.Controls.Add(buttons, 0, 4);
         Controls.Add(layout);
         _action.Click += async (_, _) => await OnActionAsync();
@@ -221,9 +245,12 @@ internal sealed class UpdateForm : Form
         _busy = true;
         _action.Enabled = false;
         _detail.Text = "Consultando última versión publicada...";
+        _available = null;
+        _cancel.Text = "Cancelar";
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        _downloadCancellation = cts;
         try
         {
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
             var release = await UpdateService.LatestAsync(cts.Token);
             if (release is null)
             {
@@ -243,10 +270,13 @@ internal sealed class UpdateForm : Form
                 _action.Enabled = true;
             }
         }
+        catch (OperationCanceledException) { _detail.Text = "Consulta cancelada o tiempo de espera agotado."; }
         catch (Exception ex) { ShowError(ex); }
         finally
         {
             _busy = false;
+            _downloadCancellation = null;
+            _cancel.Text = "Cerrar";
             if (_available is null) { _action.Text = "Volver a comprobar"; _action.Enabled = true; }
         }
     }

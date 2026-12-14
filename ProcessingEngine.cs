@@ -40,20 +40,20 @@ internal static class ProcessingEngine
     private const long TotalLimit = 3L * 1024 * 1024 * 1024;
 
     public static PreparationResult Process(IReadOnlyList<PaymentArchive> selectedArchives, string excelPath, string destination,
-        IProgress<PreparationProgress> progress, CancellationToken ct, string? payflowPath = null, string? ctrPath = null, string? vidaLeyPath = null, string? boletasPath = null, IReadOnlyList<string>? documentOrder = null)
+        IProgress<PreparationProgress> progress, CancellationToken ct, string? payflowPath = null, string? ctrPath = null, string? vidaLeyPath = null, string? boletasPath = null, IReadOnlyList<string>? documentOrder = null, string? afpPath = null)
     {
         var archives = selectedArchives.Where(x => !string.IsNullOrWhiteSpace(x.Archive)).ToList();
-        if (archives.Count == 0 && string.IsNullOrWhiteSpace(payflowPath) && string.IsNullOrWhiteSpace(ctrPath) && string.IsNullOrWhiteSpace(vidaLeyPath) && string.IsNullOrWhiteSpace(boletasPath))
-            throw new InvalidDataException("Seleccione al menos un archivo de pagos, PAYFLOW, CTR, VIDA LEY o BOLETAS.");
+        if (archives.Count == 0 && string.IsNullOrWhiteSpace(payflowPath) && string.IsNullOrWhiteSpace(ctrPath) && string.IsNullOrWhiteSpace(vidaLeyPath) && string.IsNullOrWhiteSpace(boletasPath) && string.IsNullOrWhiteSpace(afpPath))
+            throw new InvalidDataException("Seleccione al menos un archivo de pagos, PAYFLOW, CTR, VIDA LEY, BOLETAS o AFP NET.");
         if (archives.GroupBy(x => x.Payment, StringComparer.OrdinalIgnoreCase).Any(g => g.Count() > 1))
             throw new InvalidDataException("Cada tipo de pago debe incluirse una sola vez.");
         foreach (var archive in archives)
             if (!File.Exists(archive.Archive)) throw new FileNotFoundException($"No existe el ZIP/RAR de {archive.Payment}.", archive.Archive);
         // Solo BOLETAS no requiere Excel; otros módulos conservan la lista obligatoria.
-        bool needsExcel = archives.Count > 0 || !string.IsNullOrWhiteSpace(ctrPath) || !string.IsNullOrWhiteSpace(vidaLeyPath);
+        bool needsExcel = archives.Count > 0 || !string.IsNullOrWhiteSpace(ctrPath) || !string.IsNullOrWhiteSpace(vidaLeyPath) || !string.IsNullOrWhiteSpace(afpPath);
         if (needsExcel && !File.Exists(excelPath)) throw new FileNotFoundException("No existe el Excel seleccionado.", excelPath);
         var workers = File.Exists(excelPath) ? ReadWorkers(excelPath) : new List<Worker>();
-        if (needsExcel && workers.Count == 0) throw new InvalidDataException("No se detectaron DNI de 8 dígitos en el Excel. Debe existir una columna DNI/documento y una de nombres.");
+        if ((archives.Count > 0 || !string.IsNullOrWhiteSpace(ctrPath) || !string.IsNullOrWhiteSpace(vidaLeyPath)) && workers.Count == 0) throw new InvalidDataException("No se detectaron DNI de 8 dígitos en el Excel. Debe existir una columna DNI/documento y una de nombres.");
         var workerIndex = workers.GroupBy(x => x.Dni).ToDictionary(x => x.Key, x => x.ToList());
         Directory.CreateDirectory(destination);
         string root = Path.Combine(destination, "CONCILIACION_" + DateTime.Now.ToString("yyyyMMdd_HHmmss_fff"));
@@ -278,6 +278,12 @@ internal static class ProcessingEngine
                 if (boletas.Reviews > 0)
                     reviews.Add(("", boletasPath!, 0, $"BOLETAS: {boletas.Reviews} páginas requieren revisión; ver 05_BOLETAS/BOLETAS_REPORTE.xlsx"));
             }
+            var afpFiles = new List<string>();
+            if (!string.IsNullOrWhiteSpace(afpPath))
+            {
+                afpFiles = AfpNetProcessor.Generate(afpPath, excelPath, root, progress, ct);
+                pdfCount += afpFiles.Count;
+            }
             // Primero terminar todos los módulos; luego comprobar documentos realmente producidos.
             string summaryPath = Path.Combine(root, "RESUMEN_CONCILIACION_PAGOS.xlsx");
             WriteSummary(summaryPath, workers, matches, reviews, audits, archives.Select(a => a.Payment).ToList());
@@ -285,11 +291,22 @@ internal static class ProcessingEngine
                 !string.IsNullOrWhiteSpace(payflowPath), !string.IsNullOrWhiteSpace(ctrPath),
                 !string.IsNullOrWhiteSpace(vidaLeyPath), !string.IsNullOrWhiteSpace(boletasPath), progress, ct);
             // ETAPA FINAL V31: un PDF único en el orden físico del Excel, luego comprimir.
-            var consolidated = ConsolidatedPdfBuilder.Generate(root, workers,
-                !string.IsNullOrWhiteSpace(ctrPath), !string.IsNullOrWhiteSpace(vidaLeyPath),
-                !string.IsNullOrWhiteSpace(boletasPath), !string.IsNullOrWhiteSpace(payflowPath),
-                archives.Select(a => a.Payment).ToList(), documentOrder ?? DocumentOrderSettings.Load(), progress, ct);
-            if (consolidated.Pages > 0) pdfCount++;
+            bool hasOtherModules = archives.Count > 0 || !string.IsNullOrWhiteSpace(ctrPath) || !string.IsNullOrWhiteSpace(vidaLeyPath) || !string.IsNullOrWhiteSpace(boletasPath) || !string.IsNullOrWhiteSpace(payflowPath);
+            var beforeConsolidation = afpFiles.Count > 0 ? Directory.GetFiles(root, "*.pdf", SearchOption.AllDirectories).ToHashSet(StringComparer.OrdinalIgnoreCase) : null;
+            int consolidatedPages = 0;
+            if (hasOtherModules)
+            {
+                var consolidated = ConsolidatedPdfBuilder.Generate(root, workers,
+                    !string.IsNullOrWhiteSpace(ctrPath), !string.IsNullOrWhiteSpace(vidaLeyPath),
+                    !string.IsNullOrWhiteSpace(boletasPath), !string.IsNullOrWhiteSpace(payflowPath),
+                    archives.Select(a => a.Payment).ToList(), documentOrder ?? DocumentOrderSettings.Load(), progress, ct);
+                consolidatedPages = consolidated.Pages;
+            }
+            if (afpFiles.Count > 0)
+            {
+                consolidatedPages = AfpNetProcessor.AppendToConsolidated(root, afpFiles, beforeConsolidation!, consolidatedPages, ct);
+            }
+            if (consolidatedPages > 0) pdfCount++;
             string zipPath = UniquePath(Path.Combine(destination, "CONCILIACION_PAGOS_DNI.zip"));
             ZipFile.CreateFromDirectory(root, zipPath, CompressionLevel.Optimal, false);
             progress.Report(new(100, $"Finalizado: {individualCount} PDF individuales; {reviews.Count} incidencias para revisar."));

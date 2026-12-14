@@ -19,6 +19,7 @@ public sealed class MainForm : Form
     private string _archiveVacaciones = "";
     private string _payflowFile = "";
     private string _ctrFile = "";
+    private string _afpFile = "";
     private string _vidaLeyFile = "";
     private string _boletasFile = "";
     private string _excelFile = "";
@@ -37,6 +38,7 @@ public sealed class MainForm : Form
     private readonly Dictionary<TextBox, (Label Badge, bool Required, bool Folder)> _indicators = new();
     private readonly TextBox _payflowBox = new();
     private readonly TextBox _ctrBox = new();
+    private readonly TextBox _afpBox = new();
     private readonly TextBox _vidaLeyBox = new();
     private readonly TextBox _boletasBox = new();
     private readonly TextBox _excelBox = new();
@@ -109,7 +111,7 @@ public sealed class MainForm : Form
         }, 0, 0);
         header.Controls.Add(new Label
         {
-            Text = "Pagos · CTS y gratificación · PAYFLOW · CTR · VIDA LEY · Descansos y licencias · Boletas · Datos y salida",
+            Text = "Pagos · CTS y gratificación · PAYFLOW · CTR · VIDA LEY · AFP NET · Descansos y licencias · Boletas · Datos y salida",
             Dock = DockStyle.Fill, ForeColor = Color.FromArgb(207, 221, 240),
             Font = new Font("Segoe UI", 9F), AutoEllipsis = true,
             TextAlign = ContentAlignment.MiddleLeft
@@ -155,12 +157,12 @@ public sealed class MainForm : Form
         root.Controls.Add(scroll, 0, 2);
         var body = new TableLayoutPanel
         {
-            ColumnCount = 1, RowCount = 21, Dock = DockStyle.Top,
+            ColumnCount = 1, RowCount = 23, Dock = DockStyle.Top,
             AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
             Margin = Padding.Empty, Padding = Padding.Empty, BackColor = Pale
         };
         body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        int[] rowHeights = { 32, 68, 68, 68, 32, 68, 68, 32, 68, 32, 68, 32, 68, 32, 68, 68, 68, 68, 32, 68, 112 };
+        int[] rowHeights = { 32, 68, 68, 68, 32, 68, 68, 32, 68, 32, 68, 32, 68, 32, 68, 68, 68, 68, 32, 68, 32, 68, 112 };
         foreach (int h in rowHeights) body.RowStyles.Add(new RowStyle(SizeType.Absolute, h));
         scroll.Controls.Add(body);
         scroll.Resize += (_, _) => body.Width = Math.Max(500, scroll.ClientSize.Width - scroll.Padding.Horizontal - SystemInformation.VerticalScrollBarWidth);
@@ -193,6 +195,9 @@ public sealed class MainForm : Form
         body.Controls.Add(MakeSectionTitle("07   BOLETAS DE PAGO", "PDF único escaneado · separar cada página · DNI_NOMBRE.pdf"), 0, 18);
         body.Controls.Add(MakePathRow("BOLETAS", "Opcional · un solo PDF multipágina", _boletasBox, "Elegir archivo", SelectBoletas, ClearBoletas), 0, 19);
 
+        body.Controls.Add(MakeSectionTitle("08   AFP NET", "Planillas AFP completas · resaltado amarillo por CUSPP (columna AFP)"), 0, 20);
+        body.Controls.Add(MakePathRow("AFP NET", "Opcional · ZIP/RAR de PDF", _afpBox, "Elegir archivo", SelectAfp, ClearAfp), 0, 21);
+
         var logPanel = new TableLayoutPanel
         {
             Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2,
@@ -214,7 +219,7 @@ public sealed class MainForm : Form
         _logBox.BorderStyle = BorderStyle.None;
         _logBox.Text = "Seleccione uno o varios procesos, el Excel de trabajadores y la carpeta de salida.\n";
         logPanel.Controls.Add(_logBox, 0, 1);
-        body.Controls.Add(logPanel, 0, 20);
+        body.Controls.Add(logPanel, 0, 22);
 
         var footer = new TableLayoutPanel
         {
@@ -393,6 +398,22 @@ public sealed class MainForm : Form
         UpdateState();
     }
 
+    private void ClearAfp()
+    {
+        _afpFile = "";
+        _afpBox.Clear();
+        UpdateState();
+    }
+
+    private void SelectAfp()
+    {
+        using var dialog = new OpenFileDialog { Title = "Seleccionar ZIP/RAR de planillas AFP NET", Filter = "Archivos comprimidos (*.zip;*.rar)|*.zip;*.rar", CheckFileExists = true };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        _afpFile = dialog.FileName;
+        _afpBox.Text = _afpFile;
+        UpdateState();
+    }
+
     private void ClearCtr()
     {
         _ctrFile = "";
@@ -519,14 +540,15 @@ public sealed class MainForm : Form
         }
         var sources = new[] { _archiveFile, _archiveFile2, _archiveFile3, _archiveCts, _archiveGratificacion,
             _archiveDescanso, _archiveLicencia, _archiveSubsidios, _archiveVacaciones,
-            _payflowFile, _ctrFile, _vidaLeyFile, _boletasFile };
+            _payflowFile, _ctrFile, _vidaLeyFile, _afpFile, _boletasFile };
         int ready = sources.Count(File.Exists);
         int invalid = sources.Count(p => !string.IsNullOrWhiteSpace(p) && !File.Exists(p));
         if (!string.IsNullOrWhiteSpace(_boletasFile) && File.Exists(_boletasFile) &&
             !Path.GetExtension(_boletasFile).Equals(".pdf", StringComparison.OrdinalIgnoreCase)) invalid++;
+        if (!string.IsNullOrWhiteSpace(_afpFile) && !new[] { ".zip", ".rar" }.Contains(Path.GetExtension(_afpFile), StringComparer.OrdinalIgnoreCase)) invalid++;
         bool onlyBoletas = File.Exists(_boletasFile) && sources.Where((p, i) => i != sources.Length - 1).All(string.IsNullOrWhiteSpace);
         bool requiredReady = Directory.Exists(_destination) && (File.Exists(_excelFile) || onlyBoletas);
-        _counter.Text = $"Documentos listos: {ready}/13  |  Faltantes opcionales: {sources.Count(string.IsNullOrWhiteSpace)}  |  Rutas inválidas: {invalid}";
+        _counter.Text = $"Documentos listos: {ready}/{sources.Length}  |  Faltantes opcionales: {sources.Count(string.IsNullOrWhiteSpace)}  |  Rutas inválidas: {invalid}";
         _runButton.Enabled = !running && ready > 0 && invalid == 0 && requiredReady;
         _cancelButton.Enabled = running;
         _orderButton.Enabled = !running;
@@ -548,6 +570,7 @@ public sealed class MainForm : Form
         var archiveVacaciones = _archiveVacaciones;
         var payflow = _payflowFile;
         var ctr = _ctrFile;
+        var afp = _afpFile;
         var vidaLey = _vidaLeyFile;
         var boletas = _boletasFile;
         var excel = _excelFile;
@@ -561,6 +584,7 @@ public sealed class MainForm : Form
         AppendLog("--- INICIO " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " ---");
         if (!string.IsNullOrWhiteSpace(boletas)) AppendLog("BOLETAS: se leerán DNI y NOMBRE directamente del PDF, sin necesitar Excel. Cada página se guardará individualmente; si falla OCR quedará pendiente.");
         if (!string.IsNullOrWhiteSpace(vidaLey)) AppendLog("VIDA LEY: se conservará el PDF íntegro y se enmarcarán los trabajadores coincidentes por DNI.");
+        if (!string.IsNullOrWhiteSpace(afp)) AppendLog("AFP NET: se resaltarán CUSPP de la columna AFP y sus nombres; se conservarán todas las páginas.");
         if (!string.IsNullOrWhiteSpace(ctr)) AppendLog("CTR: el PDF original completo se conservará y solo se enmarcarán filas por DNI coincidente.");
         if (!string.IsNullOrWhiteSpace(payflow)) AppendLog("PAYFLOW seleccionado: se procesará la primera hoja, sin Id de empleado, con PDF general y PDF individuales por DNI.");
         var progress = new Progress<PreparationProgress>(p =>
@@ -578,7 +602,7 @@ public sealed class MainForm : Form
                     new PaymentArchive("LICENCIA", archiveLicencia),
                     new PaymentArchive("SUBSIDIOS", archiveSubsidios),
                     new PaymentArchive("VACACIONES", archiveVacaciones) },
-                excel, dest, progress, token, payflow, ctr, vidaLey, boletas, documentOrder), token);
+                excel, dest, progress, token, payflow, ctr, vidaLey, boletas, documentOrder, afp), token);
             AppendLog($"COMPLETADO. PDF bancarios: {result.PdfCount}; individuales: {result.IndividualCount}; revisión: {result.ReviewCount}. ZIP: {result.ZipPath}");
             MessageBox.Show(this, $"Conciliación finalizada.\n\nPDF bancarios: {result.PdfCount}\nPDF individuales: {result.IndividualCount}\nCasos para revisión: {result.ReviewCount}\n\nZIP final:\n{result.ZipPath}", "Conciliación terminada", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }

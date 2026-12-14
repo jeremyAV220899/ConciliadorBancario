@@ -10,7 +10,7 @@ internal static class DocumentOrderSettings
         "BOLETA", "PAGO 1", "PAGO 2", "PAGO 3", "PAGO CTS", "PAGO GRATIFICACIÓN",
         "VACACIONES", "LICENCIA", "SUBSIDIOS", "DESCANSO MEDICO", "PAYFLOW"
     };
-    internal static readonly string[] AdditionalOrder = { "CTR", "VIDA LEY" };
+    internal static readonly string[] AdditionalOrder = { "CTR", "VIDA LEY", "AFP NET" };
     internal static readonly string[] DefaultOrder = PaymentOrder.Concat(AdditionalOrder).ToArray();
 
     private sealed class StoredOrders
