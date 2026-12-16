@@ -106,6 +106,7 @@ internal static class ProcessingEngine
                         pageCount = doc.NumberOfPages;
                         if (bank == "BANCO_NO_IDENTIFICADO" && doc.NumberOfPages > 0)
                             bank = DetectBankFromText(doc.GetPage(1).Text);
+                        bool isBcpCtsLayout = false;
                         for (int pageNo = 1; pageNo <= doc.NumberOfPages; pageNo++)
                         {
                             ct.ThrowIfCancellationRequested();
@@ -115,6 +116,15 @@ internal static class ProcessingEngine
                                     w.BoundingBox.Right, page.Height - w.BoundingBox.Bottom),
                                     page.Height - (w.BoundingBox.Top + w.BoundingBox.Bottom) / 2)).ToList();
                             textTokenCount += tokens.Count;
+                            if (pageNo == 1)
+                            {
+                                string layoutText = string.Concat(tokens.Select(t => t.Text)).ToUpperInvariant();
+                                isBcpCtsLayout = layoutText.Contains("PLANILLACTS") && layoutText.Contains("MONTOABONO");
+                                // El orden de extracción de palabras puede diferir del orden visual.
+                                isBcpCtsLayout |= tokens.Any(t => t.Text.Equals("CTS", StringComparison.OrdinalIgnoreCase))
+                                    && tokens.Any(t => t.Text.Equals("Sueldos", StringComparison.OrdinalIgnoreCase))
+                                    && tokens.Any(t => t.Text.Equals("Telecrédito", StringComparison.OrdinalIgnoreCase) || t.Text.Equals("Telecredito", StringComparison.OrdinalIgnoreCase));
+                            }
                             if (pageNo == 1)
                             {
                                 paymentDateFrame = FindBankPaymentDateFrame(tokens, bank, page.Width, page.Height);
@@ -137,17 +147,23 @@ internal static class ProcessingEngine
                                 pageTokens[pageNo] = tokens;
                                 pageSizes[pageNo] = (page.Width, page.Height);
                             }
-                            var dniWords = FindDniTokens(tokens, bank);
+                            bool isBcpCts = bank == "BCP" && payment.Equals("PAGO CTS", StringComparison.OrdinalIgnoreCase)
+                                && isBcpCtsLayout;
+                            var dniWords = isBcpCts ? FindBcpCtsDni(tokens, page.Width) : FindDniTokens(tokens, bank);
                             dniFound += dniWords.Count;
                             foreach (var occurrence in dniWords)
                             {
-                                string dni = DniRegex.Match(occurrence.Text).Value;
+                                string dni = isBcpCts ? occurrence.Text.Trim() : DniRegex.Match(occurrence.Text).Value;
                                 if (!workerIndex.TryGetValue(dni, out var candidates)) continue;
                                 dniInExcel++;
                                 string recordKey = $"{path}|{pageNo}|{dni}|{Math.Round(occurrence.MidY, 1)}";
                                 if (!seenRecords.Add(recordKey)) continue;
-                                var frame = CalculateSafeFrame(tokens, occurrence, dniWords, bank, page.Width, page.Height, out var borderWidth, out var reason,
-                                    candidates.Count == 1 ? candidates[0].Name : null);
+                                double borderWidth;
+                                string reason;
+                                var frame = isBcpCts
+                                    ? CalculateBcpCtsFrame(tokens, occurrence, page.Width, page.Height, out borderWidth, out reason)
+                                    : CalculateSafeFrame(tokens, occurrence, dniWords, bank, page.Width, page.Height, out borderWidth, out reason,
+                                        candidates.Count == 1 ? candidates[0].Name : null);
                                 if (frame is null)
                                 {
                                     reviews.Add((dni, path, pageNo, reason));
@@ -161,7 +177,7 @@ internal static class ProcessingEngine
                                 }
                                 var worker = candidates[0];
                                 var rowTokens = tokens.Where(t => IsWithin(t.Bounds, frame)).ToList();
-                                var amountToken = FindBankAmount(rowTokens, bank, page.Width);
+                                var amountToken = isBcpCts ? FindBcpCtsAmount(rowTokens, page.Width) : FindBankAmount(rowTokens, bank, page.Width);
                                 decimal? bankAmount = amountToken is null ? null : ParseAmount(amountToken.Text);
                                 string state = FindBankStatus(rowTokens, bank);
                                 if (bankAmount is null || state == "NO VERIFICADO")
@@ -1098,6 +1114,54 @@ internal static class ProcessingEngine
             CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark).ToArray());
     }
 
+    // Plantilla exclusiva Telecrédito CTS: no cambia el procesamiento BCP general.
+    private static List<Token> FindBcpCtsDni(List<Token> tokens, double width)
+    {
+        var candidates = tokens.Where(t => t.Bounds.Left >= width * 0.215 && t.Bounds.Right <= width * 0.30
+            && Regex.IsMatch(t.Text.Trim(), @"^\d{8,9}$")
+            && tokens.Any(label => label.Bounds.Left >= width * 0.19 && label.Bounds.Left <= width * 0.23
+                && ((t.Text.Trim().Length == 8 && label.Text.Equals("DNI", StringComparison.OrdinalIgnoreCase))
+                    || (t.Text.Trim().Length == 9 && label.Text.Equals("CE", StringComparison.OrdinalIgnoreCase)))
+                && Math.Abs(label.MidY - t.MidY) <= 3 && label.Bounds.Right <= t.Bounds.Left + 1))
+            .OrderBy(t => t.MidY).ToList();
+        return candidates;
+    }
+    private static Token? FindBcpCtsAmount(List<Token> row, double width)
+    {
+        var amounts = row.Where(t => t.Bounds.Left >= width * 0.46 && t.Bounds.Right <= width * 0.535
+            && ParseAmount(t.Text) is not null).ToList();
+        return amounts.Count == 1 ? amounts[0] : null;
+    }
+    private static Box? CalculateBcpCtsFrame(List<Token> tokens, Token dni, double width, double height,
+        out double borderWidth, out string reason)
+    {
+        borderWidth = 1.35;
+        reason = "";
+        var numbers = tokens.Where(t => t.Bounds.Left >= width * 0.045 && t.Bounds.Right <= width * 0.095
+            && Regex.IsMatch(t.Text.Trim(), @"^\d{1,5}$") && t.Bounds.Top >= 70)
+            .OrderBy(t => t.MidY).ToList();
+        var current = numbers.Where(t => Math.Abs(t.MidY - dni.MidY) <= 3).ToList();
+        if (current.Count != 1) { reason = "CTS BCP: número de fila no inequívoco"; return null; }
+        var next = numbers.FirstOrDefault(t => t.MidY > current[0].MidY + 4);
+        // El pie de página tiene el formato n/total; no incorporarlo al marco.
+        var footer = tokens.Where(t => t.MidY > height * 0.9 && Regex.IsMatch(t.Text.Trim(), @"^\d+/\d+$"))
+            .OrderBy(t => t.Bounds.Top).FirstOrDefault();
+        double limit = Math.Min(next?.Bounds.Top ?? height - 13, footer?.Bounds.Top ?? height - 13);
+        var row = tokens.Where(t => t.Bounds.Top >= current[0].Bounds.Top - 2
+            && t.Bounds.Bottom < limit - 0.5 && t.Bounds.Left >= width * 0.045 && t.Bounds.Right <= width * 0.98).ToList();
+        var states = row.Where(t => t.Bounds.Left >= width * 0.73 && t.Bounds.Right <= width * 0.85
+            && (t.Text.Equals("PROCESADA", StringComparison.OrdinalIgnoreCase) || t.Text.Equals("RECHAZADA", StringComparison.OrdinalIgnoreCase))).ToList();
+        if (states.Count != 1) { reason = "CTS BCP: estado no inequívoco"; return null; }
+        // Mantener la regla existente: no emitir constancia individual de pago rechazado.
+        if (states[0].Text.Equals("RECHAZADA", StringComparison.OrdinalIgnoreCase))
+        { reason = "CTS BCP: RECHAZADA por el banco; no acredita abono"; return null; }
+        if (FindBcpCtsAmount(row, width) is null || !row.Any(t => t.Bounds.Left >= width * 0.075
+            && t.Bounds.Left < width * 0.20 && t.Text.Any(char.IsLetter)))
+        { reason = "CTS BCP: monto o beneficiario no inequívoco"; return null; }
+        if (!row.Contains(dni)) row.Add(dni);
+        return TrySafeBorder(tokens, new List<Token> { dni }, dni, Box.Union(row.Select(t => t.Bounds)),
+            limit, width, height, out borderWidth, out reason);
+    }
     private static Token? FindBankAmount(List<Token> row, string bank, double width)
     {
         (double lo, double hi) = bank switch
