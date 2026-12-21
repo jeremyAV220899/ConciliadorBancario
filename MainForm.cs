@@ -195,8 +195,8 @@ public sealed class MainForm : Form
         body.Controls.Add(MakeSectionTitle("07   BOLETAS DE PAGO", "PDF único escaneado · separar cada página · DNI_NOMBRE.pdf"), 0, 18);
         body.Controls.Add(MakePathRow("BOLETAS", "Opcional · un solo PDF multipágina", _boletasBox, "Elegir archivo", SelectBoletas, ClearBoletas), 0, 19);
 
-        body.Controls.Add(MakeSectionTitle("08   AFP NET", "Planillas AFP completas · resaltado amarillo por CUSPP (columna AFP)"), 0, 20);
-        body.Controls.Add(MakePathRow("AFP NET", "Opcional · ZIP/RAR de PDF", _afpBox, "Elegir archivo", SelectAfp, ClearAfp), 0, 21);
+        body.Controls.Add(MakeSectionTitle("08   AFP NET PRESENTADA", "Planillas AFP completas · resaltado amarillo por CUSPP (columna AFP)"), 0, 20);
+        body.Controls.Add(MakePathRow("AFP NET PRESENTADA", "Opcional · ZIP/RAR de PDF", _afpBox, "Elegir archivo", SelectAfp, ClearAfp), 0, 21);
 
         var logPanel = new TableLayoutPanel
         {
