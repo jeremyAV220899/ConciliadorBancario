@@ -20,6 +20,8 @@ public sealed class MainForm : Form
     private string _payflowFile = "";
     private string _ctrFile = "";
     private string _afpFile = "";
+    private string _afpPagadaFile = "";
+    private string _afpConstanciaFile = "";
     private string _vidaLeyFile = "";
     private string _boletasFile = "";
     private string _excelFile = "";
@@ -39,6 +41,8 @@ public sealed class MainForm : Form
     private readonly TextBox _payflowBox = new();
     private readonly TextBox _ctrBox = new();
     private readonly TextBox _afpBox = new();
+    private readonly TextBox _afpPagadaBox = new();
+    private readonly TextBox _afpConstanciaBox = new();
     private readonly TextBox _vidaLeyBox = new();
     private readonly TextBox _boletasBox = new();
     private readonly TextBox _excelBox = new();
@@ -50,8 +54,9 @@ public sealed class MainForm : Form
     private readonly Button _cancelButton = new();
     private readonly Button _requirementsButton = new();
     private readonly Button _orderButton = new();
+    private readonly Button _folioButton = new();
     private readonly Button _updateButton = new();
-    private IReadOnlyList<string> _documentOrder = DocumentOrderSettings.Load();
+    private IReadOnlyList<string> _documentOrder = ThreeBlockOrderSettings.Load();
     private readonly ProgressBar _progress = new();
 
     private static readonly Color Navy = Color.FromArgb(17, 32, 55);
@@ -61,7 +66,7 @@ public sealed class MainForm : Form
 
     public MainForm()
     {
-        Text = "Conciliador bancario V35 | Dos órdenes configurables";
+        Text = "Conciliador bancario V35 | Tres órdenes configurables";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(980, 720);
         MinimumSize = new Size(760, 530);
@@ -111,7 +116,7 @@ public sealed class MainForm : Form
         }, 0, 0);
         header.Controls.Add(new Label
         {
-            Text = "Pagos · CTS y gratificación · PAYFLOW · CTR · VIDA LEY · AFP NET · Descansos y licencias · Boletas · Datos y salida",
+            Text = "Pagos · CTS y gratificación · PAYFLOW · CTR · VIDA LEY · AFP NET 08/09/10 · Descansos y licencias · Boletas · Datos y salida",
             Dock = DockStyle.Fill, ForeColor = Color.FromArgb(207, 221, 240),
             Font = new Font("Segoe UI", 9F), AutoEllipsis = true,
             TextAlign = ContentAlignment.MiddleLeft
@@ -157,12 +162,12 @@ public sealed class MainForm : Form
         root.Controls.Add(scroll, 0, 2);
         var body = new TableLayoutPanel
         {
-            ColumnCount = 1, RowCount = 23, Dock = DockStyle.Top,
+            ColumnCount = 1, RowCount = 27, Dock = DockStyle.Top,
             AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
             Margin = Padding.Empty, Padding = Padding.Empty, BackColor = Pale
         };
         body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        int[] rowHeights = { 32, 68, 68, 68, 32, 68, 68, 32, 68, 32, 68, 32, 68, 32, 68, 68, 68, 68, 32, 68, 32, 68, 112 };
+        int[] rowHeights = { 32, 68, 68, 68, 32, 68, 68, 32, 68, 32, 68, 32, 68, 32, 68, 68, 68, 68, 32, 68, 32, 68, 32, 68, 32, 68, 112 };
         foreach (int h in rowHeights) body.RowStyles.Add(new RowStyle(SizeType.Absolute, h));
         scroll.Controls.Add(body);
         scroll.Resize += (_, _) => body.Width = Math.Max(500, scroll.ClientSize.Width - scroll.Padding.Horizontal - SystemInformation.VerticalScrollBarWidth);
@@ -195,8 +200,13 @@ public sealed class MainForm : Form
         body.Controls.Add(MakeSectionTitle("07   BOLETAS DE PAGO", "PDF único escaneado · separar cada página · DNI_NOMBRE.pdf"), 0, 18);
         body.Controls.Add(MakePathRow("BOLETAS", "Opcional · un solo PDF multipágina", _boletasBox, "Elegir archivo", SelectBoletas, ClearBoletas), 0, 19);
 
-        body.Controls.Add(MakeSectionTitle("08   AFP NET PRESENTADA", "Planillas AFP completas · resaltado amarillo por CUSPP (columna AFP)"), 0, 20);
+        body.Controls.Add(MakeSectionTitle("08   AFP NET PRESENTADA", "Planillas AFP completas · resaltado gris por CUSPP (columna AFP)"), 0, 20);
         body.Controls.Add(MakePathRow("AFP NET PRESENTADA", "Opcional · ZIP/RAR de PDF", _afpBox, "Elegir archivo", SelectAfp, ClearAfp), 0, 21);
+
+        body.Controls.Add(MakeSectionTitle("09   AFP NET PAGADA", "Planillas pagadas completas · resaltado gris por CUSPP"), 0, 22);
+        body.Controls.Add(MakePathRow("AFP NET PAGADA", "Opcional · ZIP/RAR de PDF", _afpPagadaBox, "Elegir archivo", SelectAfpPagada, ClearAfpPagada), 0, 23);
+        body.Controls.Add(MakeSectionTitle("10   AFP NET CONSTANCIA DE PAGO", "Cruce por número de planilla · requiere módulo 09"), 0, 24);
+        body.Controls.Add(MakePathRow("AFP NET CONSTANCIA DE PAGO", "Opcional · ZIP/RAR de PDF", _afpConstanciaBox, "Elegir archivo", SelectAfpConstancia, ClearAfpConstancia), 0, 25);
 
         var logPanel = new TableLayoutPanel
         {
@@ -219,7 +229,7 @@ public sealed class MainForm : Form
         _logBox.BorderStyle = BorderStyle.None;
         _logBox.Text = "Seleccione uno o varios procesos, el Excel de trabajadores y la carpeta de salida.\n";
         logPanel.Controls.Add(_logBox, 0, 1);
-        body.Controls.Add(logPanel, 0, 22);
+        body.Controls.Add(logPanel, 0, 26);
 
         var footer = new TableLayoutPanel
         {
@@ -250,31 +260,42 @@ public sealed class MainForm : Form
         _progress.Style = ProgressBarStyle.Continuous;
         _progress.Margin = Padding.Empty;
         footer.Controls.Add(_progress, 0, 1);
-        var actions = new FlowLayoutPanel
+        // Cinco acciones en columnas proporcionales, sin ocultar el botón de foliado.
+        var actions = new TableLayoutPanel
         {
-            Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft,
-            WrapContents = false, Margin = Padding.Empty, Padding = new Padding(0, 6, 0, 0)
+            Dock = DockStyle.Fill, ColumnCount = 5, RowCount = 1,
+            Margin = Padding.Empty, Padding = new Padding(0, 6, 0, 0)
         };
-        StyleButton(_runButton, "GENERAR CONCILIACIÓN", true);
-        _runButton.Width = 228;
-        StyleButton(_cancelButton, "Cancelar", false);
-        _cancelButton.Width = 112;
-        actions.Controls.Add(_runButton);
-        actions.Controls.Add(_cancelButton);
-        StyleButton(_requirementsButton, "Verificar requisitos", false);
-        _requirementsButton.Width = 153;
-        actions.Controls.Add(_requirementsButton);
+        foreach (float percent in new[] { 18F, 23F, 19F, 13F, 27F })
+            actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, percent));
+        actions.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        AddAction(_folioButton, "FOLIAR PDF", false, 0);
+        AddAction(_orderButton, "Orden del PDF (3 bloques)", false, 1);
+        AddAction(_requirementsButton, "Verificar requisitos", false, 2);
+        AddAction(_cancelButton, "Cancelar", false, 3);
+        AddAction(_runButton, "GENERAR CONCILIACIÓN", true, 4);
+
+        void AddAction(Button button, string label, bool primary, int column)
+        {
+            StyleButton(button, label, primary);
+            button.Dock = DockStyle.Fill;
+            button.Margin = new Padding(column == 0 ? 0 : 6, 0, 0, 0);
+            actions.Controls.Add(button, column, 0);
+        }
+
+        _folioButton.Click += (_, _) =>
+        {
+            using var dialog = new PdfFolioForm();
+            dialog.ShowDialog(this);
+        };
         _requirementsButton.Click += (_, _) => ShowRequirements(false);
-        StyleButton(_orderButton, "Orden pagos + adicionales", false);
-        _orderButton.Width = 205;
-        actions.Controls.Add(_orderButton);
         _orderButton.Click += (_, _) =>
         {
-            using var dialog = new DocumentOrderForm(_documentOrder);
+            using var dialog = new ThreeBlockOrderForm(_documentOrder);
             if (dialog.ShowDialog(this) == DialogResult.OK)
             {
                 _documentOrder = dialog.SelectedOrder.ToArray();
-                AppendLog("Orden de PAGOS y ADICIONALES guardado: " + string.Join(" > ", _documentOrder));
+                AppendLog("Orden de PAGOS, ADICIONALES y AFP PAGADA guardado: " + string.Join(" > ", _documentOrder));
             }
         };
         footer.Controls.Add(actions, 0, 2);
@@ -414,6 +435,40 @@ public sealed class MainForm : Form
         UpdateState();
     }
 
+    private void ClearAfpPagada()
+    {
+        _afpPagadaFile = "";
+        _afpPagadaBox.Clear();
+        UpdateState();
+    }
+
+    private void SelectAfpPagada()
+    {
+        using var dialog = new OpenFileDialog { Title = "Seleccionar ZIP/RAR de AFP NET PAGADA", Filter = "Archivos comprimidos (*.zip;*.rar)|*.zip;*.rar", CheckFileExists = true };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        _afpPagadaFile = dialog.FileName;
+        _afpPagadaBox.Text = _afpPagadaFile;
+        UpdateState();
+    }
+
+    private void ClearAfpConstancia()
+    {
+        _afpConstanciaFile = "";
+        _afpConstanciaBox.Clear();
+        UpdateState();
+    }
+
+    private void SelectAfpConstancia()
+    {
+        using var dialog = new OpenFileDialog { Title = "Seleccionar ZIP/RAR de constancias AFP NET", Filter = "Archivos comprimidos (*.zip;*.rar)|*.zip;*.rar", CheckFileExists = true };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        _afpConstanciaFile = dialog.FileName;
+        _afpConstanciaBox.Text = _afpConstanciaFile;
+        if (!File.Exists(_afpPagadaFile))
+            MessageBox.Show(this, "Para procesar las constancias debe seleccionar también AFP NET PAGADA (09).", "AFP NET CONSTANCIA DE PAGO", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        UpdateState();
+    }
+
     private void ClearCtr()
     {
         _ctrFile = "";
@@ -540,21 +595,25 @@ public sealed class MainForm : Form
         }
         var sources = new[] { _archiveFile, _archiveFile2, _archiveFile3, _archiveCts, _archiveGratificacion,
             _archiveDescanso, _archiveLicencia, _archiveSubsidios, _archiveVacaciones,
-            _payflowFile, _ctrFile, _vidaLeyFile, _afpFile, _boletasFile };
+            _payflowFile, _ctrFile, _vidaLeyFile, _afpFile, _afpPagadaFile, _afpConstanciaFile, _boletasFile };
         int ready = sources.Count(File.Exists);
         int invalid = sources.Count(p => !string.IsNullOrWhiteSpace(p) && !File.Exists(p));
         if (!string.IsNullOrWhiteSpace(_boletasFile) && File.Exists(_boletasFile) &&
             !Path.GetExtension(_boletasFile).Equals(".pdf", StringComparison.OrdinalIgnoreCase)) invalid++;
         if (!string.IsNullOrWhiteSpace(_afpFile) && !new[] { ".zip", ".rar" }.Contains(Path.GetExtension(_afpFile), StringComparer.OrdinalIgnoreCase)) invalid++;
+        foreach (var path in new[] { _afpPagadaFile, _afpConstanciaFile })
+            if (!string.IsNullOrWhiteSpace(path) && !new[] { ".zip", ".rar" }.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase)) invalid++;
+        bool missingPagada = !string.IsNullOrWhiteSpace(_afpConstanciaFile) && !File.Exists(_afpPagadaFile);
         bool onlyBoletas = File.Exists(_boletasFile) && sources.Where((p, i) => i != sources.Length - 1).All(string.IsNullOrWhiteSpace);
         bool requiredReady = Directory.Exists(_destination) && (File.Exists(_excelFile) || onlyBoletas);
         _counter.Text = $"Documentos listos: {ready}/{sources.Length}  |  Faltantes opcionales: {sources.Count(string.IsNullOrWhiteSpace)}  |  Rutas inválidas: {invalid}";
-        _runButton.Enabled = !running && ready > 0 && invalid == 0 && requiredReady;
+        _runButton.Enabled = !running && ready > 0 && invalid == 0 && requiredReady && !missingPagada;
         _cancelButton.Enabled = running;
         _orderButton.Enabled = !running;
+        _folioButton.Enabled = !running;
         _updateButton.Enabled = !running;
         _status.Text = running ? "Generando conciliación…" : _runButton.Enabled ? "✓ Preparado para generar" :
-            invalid > 0 ? "⚠ Revisar rutas" : !requiredReady ? "⚠ Falta destino o Excel (excepto BOLETAS)" : "⚠ Seleccione un documento";
+            missingPagada ? "⚠ Constancia requiere AFP PAGADA (09)" : invalid > 0 ? "⚠ Revisar rutas" : !requiredReady ? "⚠ Falta destino o Excel (excepto BOLETAS)" : "⚠ Seleccione un documento";
     }
 
     private async Task PrepareAsync()
@@ -571,12 +630,19 @@ public sealed class MainForm : Form
         var payflow = _payflowFile;
         var ctr = _ctrFile;
         var afp = _afpFile;
+        var afpPagada = _afpPagadaFile;
+        var afpConstancia = _afpConstanciaFile;
         var vidaLey = _vidaLeyFile;
         var boletas = _boletasFile;
         var excel = _excelFile;
         var dest = _destination;
         var documentOrder = _documentOrder.ToArray();
         if (string.IsNullOrWhiteSpace(dest)) return;
+        if (!string.IsNullOrWhiteSpace(afpConstancia) && !File.Exists(afpPagada))
+        {
+            MessageBox.Show(this, "El módulo 10 requiere AFP NET PAGADA (09).", "Conciliador bancario", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
         _cts = new CancellationTokenSource();
         var token = _cts.Token;
         UpdateState();
@@ -585,6 +651,8 @@ public sealed class MainForm : Form
         if (!string.IsNullOrWhiteSpace(boletas)) AppendLog("BOLETAS: se leerán DNI y NOMBRE directamente del PDF, sin necesitar Excel. Cada página se guardará individualmente; si falla OCR quedará pendiente.");
         if (!string.IsNullOrWhiteSpace(vidaLey)) AppendLog("VIDA LEY: se conservará el PDF íntegro y se enmarcarán los trabajadores coincidentes por DNI.");
         if (!string.IsNullOrWhiteSpace(afp)) AppendLog("AFP NET: se resaltarán CUSPP de la columna AFP y sus nombres; se conservarán todas las páginas.");
+        if (!string.IsNullOrWhiteSpace(afpPagada)) AppendLog("AFP NET PAGADA: resaltado por CUSPP y reporte Excel independiente.");
+        if (!string.IsNullOrWhiteSpace(afpConstancia)) AppendLog("AFP NET CONSTANCIA DE PAGO: cruce por número de planilla; constancia seguida de planilla pagada.");
         if (!string.IsNullOrWhiteSpace(ctr)) AppendLog("CTR: el PDF original completo se conservará y solo se enmarcarán filas por DNI coincidente.");
         if (!string.IsNullOrWhiteSpace(payflow)) AppendLog("PAYFLOW seleccionado: se procesará la primera hoja, sin Id de empleado, con PDF general y PDF individuales por DNI.");
         var progress = new Progress<PreparationProgress>(p =>
@@ -602,7 +670,7 @@ public sealed class MainForm : Form
                     new PaymentArchive("LICENCIA", archiveLicencia),
                     new PaymentArchive("SUBSIDIOS", archiveSubsidios),
                     new PaymentArchive("VACACIONES", archiveVacaciones) },
-                excel, dest, progress, token, payflow, ctr, vidaLey, boletas, documentOrder, afp), token);
+                excel, dest, progress, token, payflow, ctr, vidaLey, boletas, documentOrder, afp, afpPagada, afpConstancia), token);
             AppendLog($"COMPLETADO. PDF bancarios: {result.PdfCount}; individuales: {result.IndividualCount}; revisión: {result.ReviewCount}. ZIP: {result.ZipPath}");
             MessageBox.Show(this, $"Conciliación finalizada.\n\nPDF bancarios: {result.PdfCount}\nPDF individuales: {result.IndividualCount}\nCasos para revisión: {result.ReviewCount}\n\nZIP final:\n{result.ZipPath}", "Conciliación terminada", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }

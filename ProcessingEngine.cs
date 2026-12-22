@@ -40,17 +40,19 @@ internal static class ProcessingEngine
     private const long TotalLimit = 3L * 1024 * 1024 * 1024;
 
     public static PreparationResult Process(IReadOnlyList<PaymentArchive> selectedArchives, string excelPath, string destination,
-        IProgress<PreparationProgress> progress, CancellationToken ct, string? payflowPath = null, string? ctrPath = null, string? vidaLeyPath = null, string? boletasPath = null, IReadOnlyList<string>? documentOrder = null, string? afpPath = null)
+        IProgress<PreparationProgress> progress, CancellationToken ct, string? payflowPath = null, string? ctrPath = null, string? vidaLeyPath = null, string? boletasPath = null, IReadOnlyList<string>? documentOrder = null, string? afpPath = null, string? afpPagadaPath = null, string? afpConstanciaPath = null)
     {
         var archives = selectedArchives.Where(x => !string.IsNullOrWhiteSpace(x.Archive)).ToList();
-        if (archives.Count == 0 && string.IsNullOrWhiteSpace(payflowPath) && string.IsNullOrWhiteSpace(ctrPath) && string.IsNullOrWhiteSpace(vidaLeyPath) && string.IsNullOrWhiteSpace(boletasPath) && string.IsNullOrWhiteSpace(afpPath))
-            throw new InvalidDataException("Seleccione al menos un archivo de pagos, PAYFLOW, CTR, VIDA LEY, BOLETAS o AFP NET.");
+        if (archives.Count == 0 && string.IsNullOrWhiteSpace(payflowPath) && string.IsNullOrWhiteSpace(ctrPath) && string.IsNullOrWhiteSpace(vidaLeyPath) && string.IsNullOrWhiteSpace(boletasPath) && string.IsNullOrWhiteSpace(afpPath) && string.IsNullOrWhiteSpace(afpPagadaPath) && string.IsNullOrWhiteSpace(afpConstanciaPath))
+            throw new InvalidDataException("Seleccione al menos un archivo de pagos, PAYFLOW, CTR, VIDA LEY, BOLETAS o AFP NET (08/09/10).");
+        if (!string.IsNullOrWhiteSpace(afpConstanciaPath) && string.IsNullOrWhiteSpace(afpPagadaPath))
+            throw new InvalidDataException("AFP NET CONSTANCIA DE PAGO requiere AFP NET PAGADA en la misma ejecución.");
         if (archives.GroupBy(x => x.Payment, StringComparer.OrdinalIgnoreCase).Any(g => g.Count() > 1))
             throw new InvalidDataException("Cada tipo de pago debe incluirse una sola vez.");
         foreach (var archive in archives)
             if (!File.Exists(archive.Archive)) throw new FileNotFoundException($"No existe el ZIP/RAR de {archive.Payment}.", archive.Archive);
         // Solo BOLETAS no requiere Excel; otros módulos conservan la lista obligatoria.
-        bool needsExcel = archives.Count > 0 || !string.IsNullOrWhiteSpace(ctrPath) || !string.IsNullOrWhiteSpace(vidaLeyPath) || !string.IsNullOrWhiteSpace(afpPath);
+        bool needsExcel = archives.Count > 0 || !string.IsNullOrWhiteSpace(ctrPath) || !string.IsNullOrWhiteSpace(vidaLeyPath) || !string.IsNullOrWhiteSpace(afpPath) || !string.IsNullOrWhiteSpace(afpPagadaPath);
         if (needsExcel && !File.Exists(excelPath)) throw new FileNotFoundException("No existe el Excel seleccionado.", excelPath);
         var workers = File.Exists(excelPath) ? ReadWorkers(excelPath) : new List<Worker>();
         if ((archives.Count > 0 || !string.IsNullOrWhiteSpace(ctrPath) || !string.IsNullOrWhiteSpace(vidaLeyPath)) && workers.Count == 0) throw new InvalidDataException("No se detectaron DNI de 8 dígitos en el Excel. Debe existir una columna DNI/documento y una de nombres.");
@@ -294,11 +296,27 @@ internal static class ProcessingEngine
                 if (boletas.Reviews > 0)
                     reviews.Add(("", boletasPath!, 0, $"BOLETAS: {boletas.Reviews} páginas requieren revisión; ver 05_BOLETAS/BOLETAS_REPORTE.xlsx"));
             }
+            var effectiveOrder = ThreeBlockOrderSettings.Normalize(documentOrder ?? ThreeBlockOrderSettings.Load());
             var afpFiles = new List<string>();
             if (!string.IsNullOrWhiteSpace(afpPath))
             {
                 afpFiles = AfpNetProcessor.Generate(afpPath, excelPath, root, progress, ct);
                 pdfCount += afpFiles.Count;
+            }
+            var afpPagadaFiles = new List<string>();
+            if (!string.IsNullOrWhiteSpace(afpPagadaPath))
+            {
+                afpPagadaFiles = AfpNetPagadaProcessor.Generate(afpPagadaPath, excelPath, root, progress, ct);
+                pdfCount += afpPagadaFiles.Count;
+            }
+            IReadOnlyList<string> afpPagadaConsolidation = afpPagadaFiles;
+            if (!string.IsNullOrWhiteSpace(afpConstanciaPath))
+            {
+                var result = AfpNetConstanciaProcessor.Generate(afpConstanciaPath, afpPagadaFiles, root, progress, ct, ThreeBlockOrderSettings.ReceiptFirst(effectiveOrder));
+                afpPagadaConsolidation = result.ConsolidationFiles;
+                pdfCount += result.CreatedPdfCount;
+                foreach (var issue in result.Issues)
+                    reviews.Add(("", issue.File, 0, "AFP NET CONSTANCIA: " + issue.Message));
             }
             // Primero terminar todos los módulos; luego comprobar documentos realmente producidos.
             string summaryPath = Path.Combine(root, "RESUMEN_CONCILIACION_PAGOS.xlsx");
@@ -308,19 +326,15 @@ internal static class ProcessingEngine
                 !string.IsNullOrWhiteSpace(vidaLeyPath), !string.IsNullOrWhiteSpace(boletasPath), progress, ct);
             // ETAPA FINAL V31: un PDF único en el orden físico del Excel, luego comprimir.
             bool hasOtherModules = archives.Count > 0 || !string.IsNullOrWhiteSpace(ctrPath) || !string.IsNullOrWhiteSpace(vidaLeyPath) || !string.IsNullOrWhiteSpace(boletasPath) || !string.IsNullOrWhiteSpace(payflowPath);
-            var beforeConsolidation = afpFiles.Count > 0 ? Directory.GetFiles(root, "*.pdf", SearchOption.AllDirectories).ToHashSet(StringComparer.OrdinalIgnoreCase) : null;
             int consolidatedPages = 0;
-            if (hasOtherModules)
+            if (hasOtherModules || afpFiles.Count > 0 || afpPagadaConsolidation.Count > 0)
             {
                 var consolidated = ConsolidatedPdfBuilder.Generate(root, workers,
                     !string.IsNullOrWhiteSpace(ctrPath), !string.IsNullOrWhiteSpace(vidaLeyPath),
                     !string.IsNullOrWhiteSpace(boletasPath), !string.IsNullOrWhiteSpace(payflowPath),
-                    archives.Select(a => a.Payment).ToList(), documentOrder ?? DocumentOrderSettings.Load(), progress, ct);
+                    archives.Select(a => a.Payment).ToList(), effectiveOrder, progress, ct,
+                    afpFiles, afpPagadaConsolidation, !string.IsNullOrWhiteSpace(afpConstanciaPath));
                 consolidatedPages = consolidated.Pages;
-            }
-            if (afpFiles.Count > 0)
-            {
-                consolidatedPages = AfpNetProcessor.AppendToConsolidated(root, afpFiles, beforeConsolidation!, consolidatedPages, ct);
             }
             if (consolidatedPages > 0) pdfCount++;
             string zipPath = UniquePath(Path.Combine(destination, "CONCILIACION_PAGOS_DNI.zip"));

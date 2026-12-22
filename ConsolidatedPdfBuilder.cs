@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 using PdfSharp.Pdf;
@@ -13,7 +13,7 @@ namespace ConciliadorBancario;
 /// </summary>
 internal static class ConsolidatedPdfBuilder
 {
-    private static readonly string[] SectionOrder = DocumentOrderSettings.DefaultOrder;
+    private static readonly string[] SectionOrder = ThreeBlockOrderSettings.PaymentOrder;
     private static readonly Regex DniPrefix = new(@"^(?<dni>\d{8})[_\s-]", RegexOptions.Compiled);
     private static readonly Regex BareDni = new(@"^\d{8}$", RegexOptions.Compiled);
 
@@ -23,15 +23,21 @@ internal static class ConsolidatedPdfBuilder
     public static Outcome Generate(string root, IReadOnlyList<Worker> workers,
         bool ctrSelected, bool vidaSelected, bool boletasSelected, bool payflowSelected,
         IReadOnlyList<string> selectedPayments, IReadOnlyList<string> documentOrder,
-        IProgress<PreparationProgress> progress, CancellationToken ct)
+        IProgress<PreparationProgress> progress, CancellationToken ct,
+        IReadOnlyList<string>? afpPresented = null, IReadOnlyList<string>? afpPaid = null, bool receiptsSelected = false)
     {
-        string finalPath = Path.Combine(root, "CONSOLIDADO_FINAL.pdf");
+        bool onlyAfp = selectedPayments.Count == 0 && !ctrSelected && !vidaSelected && !boletasSelected && !payflowSelected;
+        string finalPath = Path.Combine(root, onlyAfp ? "PDF_CONSOLIDADO.pdf" : "CONSOLIDADO_FINAL.pdf");
+        afpPresented ??= Array.Empty<string>();
+        afpPaid ??= Array.Empty<string>();
         string csvPath = Path.Combine(root, "CONSOLIDADO_DETALLE.csv");
         string notePath = Path.Combine(root, "CONSOLIDADO_LEEME.txt");
         var enabled = new HashSet<string>(selectedPayments, StringComparer.OrdinalIgnoreCase);
         if (ctrSelected) enabled.Add("CTR");
         if (vidaSelected) enabled.Add("VIDA LEY");
-        var sections = DocumentOrderSettings.Normalize(documentOrder);
+        var sections = ThreeBlockOrderSettings.Normalize(documentOrder);
+        var blockOrder = ThreeBlockOrderSettings.GetBlockOrder(sections);
+        if (afpPresented.Count > 0) enabled.Add(ThreeBlockOrderSettings.Presented);
         if (boletasSelected) enabled.Add("BOLETA");
         if (payflowSelected) enabled.Add("PAYFLOW");
         var catalog = BuildCatalog(root, ct);
@@ -58,48 +64,18 @@ internal static class ConsolidatedPdfBuilder
         {
             output.Info.Title = "Consolidado documental en orden configurado";
             output.Info.Subject = "Trabajadores en orden Excel; secciones en orden del usuario";
-            // BLOQUE 1: todos los pagos, trabajador por trabajador según Excel.
-            // BLOQUE 2: adicionales completos; solo después de finalizar los pagos.
-            var paymentSections = sections.Where(s => DocumentOrderSettings.PaymentOrder.Contains(s)).ToArray();
-            var additionalSections = sections.Where(s => DocumentOrderSettings.AdditionalOrder.Contains(s)).ToArray();
-            foreach (string dni in ordered)
+            // Cada bloque se compagina una sola vez, en el orden GENERAL guardado.
+            var paymentSections = sections.Where(s => ThreeBlockOrderSettings.PaymentOrder.Contains(s)).ToArray();
+            var additionalSections = sections.Where(s => ThreeBlockOrderSettings.AdditionalOrder.Contains(s)).ToArray();
+            foreach (string block in blockOrder)
             {
                 ct.ThrowIfCancellationRequested();
-                foreach (string section in paymentSections)
+                switch (block)
                 {
-                    if (!enabled.Contains(section)) continue;
-                    string key = dni + "\t" + section;
-                    if (!catalog.TryGetValue(key, out var paths) || paths.Count == 0)
-                    {
-                        missing++;
-                        log.Add(Line("PAGOS", dni, section, "NO ENCONTRADO", "", 0,
-                            "Documento no encontrado entre los PDFs individuales identificados"));
-                        continue;
-                    }
-                    foreach (var file in paths)
-                    {
-                        ct.ThrowIfCancellationRequested();
-                        try
-                        {
-                            int count = AppendPdf(output, file, ct);
-                            pages += count;
-                            included++;
-                            log.Add(Line("PAGOS", dni, section, "AGREGADO", Path.GetRelativePath(root, file), count, ""));
-                        }
-                        catch (Exception ex) when (ex is not OperationCanceledException)
-                        {
-                            missing++;
-                            log.Add(Line("PAGOS", dni, section, "ERROR", Path.GetRelativePath(root, file), 0, ex.Message));
-                        }
-                    }
+                    case ThreeBlockOrderSettings.PaymentsBlock: AddPayments(); break;
+                    case ThreeBlockOrderSettings.AdditionalBlock: AddAdditional(); break;
+                    case ThreeBlockOrderSettings.PaidBlock: AddPaid(); break;
                 }
-            }
-            // Se insertan una sola vez, cada uno como PDF completo.
-            foreach (string section in additionalSections)
-            {
-                ct.ThrowIfCancellationRequested();
-                if (!enabled.Contains(section)) continue;
-                AddFull(section, section == "CTR" ? "03_CTR_PDF_COMPLETO_ENMARCADO" : "04_VIDA_LEY_PDF_COMPLETO_ENMARCADO");
             }
             if (pages > 0)
             {
@@ -109,6 +85,74 @@ internal static class ConsolidatedPdfBuilder
             else
                 log.Add(Line("GENERAL", "", "", "SIN DOCUMENTOS", "", 0,
                     "No se encontró ningún PDF para consolidar"));
+
+            void AddPayments()
+            {
+                foreach (string dni in ordered)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    foreach (string section in paymentSections)
+                    {
+                        if (!enabled.Contains(section)) continue;
+                        string key = dni + "\t" + section;
+                        if (!catalog.TryGetValue(key, out var paths) || paths.Count == 0)
+                        {
+                            missing++;
+                            log.Add(Line("PAGOS", dni, section, "NO ENCONTRADO", "", 0,
+                                "Documento no encontrado entre los PDFs individuales identificados"));
+                            continue;
+                        }
+                        foreach (var file in paths)
+                        {
+                            ct.ThrowIfCancellationRequested();
+                            try
+                            {
+                                int count = AppendPdf(output, file, ct);
+                                pages += count;
+                                included++;
+                                log.Add(Line("PAGOS", dni, section, "AGREGADO", Path.GetRelativePath(root, file), count, ""));
+                            }
+                            catch (Exception ex) when (ex is not OperationCanceledException)
+                            {
+                                missing++;
+                                log.Add(Line("PAGOS", dni, section, "ERROR", Path.GetRelativePath(root, file), 0, ex.Message));
+                            }
+                        }
+                    }
+                }
+            }
+
+            void AddAdditional()
+            {
+                foreach (string section in additionalSections)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (!enabled.Contains(section)) continue;
+                    if (section == ThreeBlockOrderSettings.Presented)
+                        AddAfp("ADICIONALES", section, afpPresented);
+                    else
+                        AddFull(section, section == "CTR" ? "03_CTR_PDF_COMPLETO_ENMARCADO" : "04_VIDA_LEY_PDF_COMPLETO_ENMARCADO");
+                }
+            }
+
+            void AddPaid()
+            {
+                // Las parejas ya tienen su orden interno; no se agrega la planilla por separado.
+                if (afpPaid.Count > 0)
+                    AddAfp("AFP PAGADA", receiptsSelected ? "AFP PAGADA / CONSTANCIA (POR PLANILLA)" : ThreeBlockOrderSettings.Paid, afpPaid);
+            }
+
+            void AddAfp(string block, string section, IReadOnlyList<string> files)
+            {
+                foreach (string file in files.Distinct(StringComparer.OrdinalIgnoreCase))
+                {
+                    ct.ThrowIfCancellationRequested();
+                    int count = AppendPdf(output, file, ct);
+                    pages += count;
+                    included++;
+                    log.Add(Line(block, "", section, "AGREGADO", Path.GetRelativePath(root, file), count, "PDF completo"));
+                }
+            }
 
             void AddFull(string section, string folder)
             {
@@ -149,24 +193,30 @@ internal static class ConsolidatedPdfBuilder
             }
         }
         File.WriteAllLines(csvPath, log, new UTF8Encoding(true));
+        var orderDetails = blockOrder.SelectMany((block, index) => new[] { $"POSICIÓN {index + 1} - BLOQUE {block}" }
+            .Concat(sections.Where(s => ThreeBlockOrderSettings.SectionsForBlock(block).Contains(s))
+                .Select((section, i) => $"{i + 1:D2}. {section}"))
+            .Concat(new[] { "" })).ToArray();
+        string generalOrder = "ORDEN GENERAL: " + string.Join(" > ", blockOrder);
         File.WriteAllLines(notePath, new[]
         {
             "PDF FINAL - ORDEN DE COMPAGINACIÓN CONFIGURADO POR EL USUARIO",
-            "BLOQUE 1 - PAGOS: " + string.Join(" > ", sections.Where(s => DocumentOrderSettings.PaymentOrder.Contains(s))),
-            "BLOQUE 2 - ADICIONALES: " + string.Join(" > ", sections.Where(s => DocumentOrderSettings.AdditionalOrder.Contains(s))),
+            generalOrder, ""
+        }.Concat(orderDetails).Concat(new[]
+        {
             "Solo se añaden secciones seleccionadas en esta ejecución.",
-            "Primero se añaden TODOS los pagos por trabajador según el orden Excel.",
-            "Después de terminar todos los pagos se agregan CTR y VIDA LEY, completos, una sola vez cada uno.",
+            "Cada bloque se añade en la posición general elegida.",
+            "PAGOS: documentos por trabajador según el orden Excel.",
+            "ADICIONALES: CTR, VIDA LEY y AFP NET PRESENTADA completos, en el orden configurado.",
+            "AFP PAGADA: constancia y planilla vinculadas en el orden elegido por pareja, sin duplicados de la planilla.",
             "Los documentos seleccionados pero ausentes se informan en CONSOLIDADO_DETALLE.csv.",
             "Las boletas sin DNI identificado quedan en 05_BOLETAS/PENDIENTES_DE_IDENTIFICAR.",
             "Si no hay Excel, las boletas mantienen el orden de páginas reconocido en BOLETAS_REPORTE.csv.",
             $"Páginas: {pages}. Archivos incluidos: {included}. Incidencias: {missing}.",
             "Este documento reúne evidencias, no certifica pagos ni coberturas."
-        }, new UTF8Encoding(true));
+        }), new UTF8Encoding(true));
         File.WriteAllLines(Path.Combine(root, "CONSOLIDADO_ORDEN_DOCUMENTOS.txt"),
-            new[] { "BLOQUE 1 - PAGOS" }.Concat(sections.Where(s => DocumentOrderSettings.PaymentOrder.Contains(s)).Select((section, i) => $"{i + 1:D2}. {section}"))
-                .Concat(new[] { "", "BLOQUE 2 - DOCUMENTOS ADICIONALES" })
-                .Concat(sections.Where(s => DocumentOrderSettings.AdditionalOrder.Contains(s)).Select((section, i) => $"{i + 1:D2}. {section}")), new UTF8Encoding(true));
+            new[] { generalOrder, "" }.Concat(orderDetails), new UTF8Encoding(true));
         progress.Report(new(99, $"CONSOLIDADO: {pages} páginas en un PDF; {ordered.Count} DNI en orden Excel; {missing} incidencias."));
         return new Outcome(pages, ordered.Count, included, missing, finalPath);
     }
